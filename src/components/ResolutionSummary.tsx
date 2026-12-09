@@ -7,6 +7,8 @@ import {
   KeyRound,
   Copy,
   Check,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 
 import { AgentResponse, DemoScenario } from "../types";
@@ -23,6 +25,7 @@ export const ResolutionSummary: React.FC<ResolutionSummaryProps> = ({
   scenario,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
 
   if (loading) {
     return (
@@ -156,9 +159,26 @@ export const ResolutionSummary: React.FC<ResolutionSummaryProps> = ({
                 New Temporary Password:
               </span>
 
-              <span className="font-mono font-bold text-xs bg-white px-2 py-0.5 rounded border border-amber-300 text-indigo-700 select-all">
-                {response.new_password}
-              </span>
+              {/* Masked Password with Show/Hide Toggle */}
+              <div className="flex items-center gap-2">
+                <span className="font-mono font-bold text-xs bg-white px-2 py-1 rounded border border-amber-300 text-indigo-700">
+                  {showPassword ? response.new_password : "••••••••••••"}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="text-slate-600 hover:text-indigo-700 cursor-pointer"
+                  title={showPassword ? "Hide password" : "Show password"}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                >
+                  {showPassword ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
             </div>
 
             <button

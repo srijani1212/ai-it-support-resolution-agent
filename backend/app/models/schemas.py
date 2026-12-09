@@ -49,7 +49,7 @@ class EnvironmentResetRequest(BaseModel):
 
 class AgentActivityEvent(BaseModel):
     step: int
-    event_type: Literal["ticket_received", "rag_retrieved", "tool_selected", "tool_result", "verification", "escalation", "resolved"]
+    event_type: Literal["ticket_received", "issue_classified", "rag_retrieved", "tool_selected", "tool_result", "verification", "escalation", "resolved"]
     description: str
     details: Optional[Dict[str, Any]] = None
 

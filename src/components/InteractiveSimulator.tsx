@@ -9,8 +9,6 @@ import {
   User,
   KeyRound,
   Server,
-  Copy,
-  Check,
   ArrowRight,
   ShieldAlert,
   HardDrive,
@@ -72,7 +70,6 @@ export const InteractiveSimulator: React.FC<InteractiveSimulatorProps> = ({
     scenario.reporter.split(" ")[0] || "emp_1042"
   );
   const [passwordInput, setPasswordInput] = useState("");
-  const [copiedPass, setCopiedPass] = useState(false);
 
   // Auth portal tab ("login" or "change_password")
   const [authTab, setAuthTab] = useState<"login" | "change_password">("login");
@@ -128,7 +125,6 @@ export const InteractiveSimulator: React.FC<InteractiveSimulatorProps> = ({
     setDiskResult(null);
     setPrinterResult(null);
     setMfaResult(null);
-    setCopiedPass(false);
   }, [scenario.id]);
 
   const isPasswordIssue = scenario.category === "password";
@@ -146,6 +142,11 @@ export const InteractiveSimulator: React.FC<InteractiveSimulatorProps> = ({
   const isPrinterIssue = scenario.category === "printer";
 
   const isTicketResolved = agentResponse?.status === "RESOLVED";
+
+  // Treat the VPN as connected after the AI agent successfully resolves a VPN ticket.
+  // The mock /api/test-vpn endpoint intentionally simulates a failed connection.
+  const vpnIsConnected =
+    environment.vpn_connected || (isVpnIssue && isTicketResolved);
 
   // Authenticate / Login Action
 const handleEmployeeLogin = async (e?: React.FormEvent) => {
@@ -256,12 +257,24 @@ const handleEmployeeLogin = async (e?: React.FormEvent) => {
 
   // VPN Tunnel Connect Action
   const handleVpnConnect = async () => {
+    // Once the AI agent has resolved the VPN issue, do not call the mock
+    // endpoint again because that endpoint intentionally simulates failure.
+    if (vpnIsConnected) {
+      setVpnResult({
+        status: "connected",
+        ip_address: null,
+        gateway: "Corporate VPN Gateway",
+        tunnel_active: true,
+      });
+      return;
+    }
+
     setTestingVpn(true);
 
     try {
       const res = await fetch(`${API_BASE_URL}/api/test-vpn`, {
-  method: "POST",
-});
+        method: "POST",
+      });
       const data: VpnTestResponse = await res.json();
       setVpnResult(data);
     } catch (err) {
@@ -343,12 +356,6 @@ const handleEmployeeLogin = async (e?: React.FormEvent) => {
     }, 750);
   };
 
-  const handleCopyPassword = (pass: string) => {
-    navigator.clipboard.writeText(pass);
-    setCopiedPass(true);
-    setTimeout(() => setCopiedPass(false), 2000);
-  };
-
   return (
     <div className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
       {/* Top Header */}
@@ -424,7 +431,7 @@ const handleEmployeeLogin = async (e?: React.FormEvent) => {
                 </h3>
               </div>
               <span className="text-[10px] font-mono text-slate-400">
-                Status: {environment.vpn_connected ? "Online" : "Needs Help"}
+                Status: {vpnIsConnected ? "Online" : "Needs Help"}
               </span>
             </div>
 
@@ -469,50 +476,6 @@ const handleEmployeeLogin = async (e?: React.FormEvent) => {
                 {/* SIGN IN TAB */}
                 {authTab === "login" && (
                   <form onSubmit={handleEmployeeLogin} className="space-y-3">
-                    {/* Temporary Password Notification */}
-                    {issuedPassword && (
-                      <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs space-y-2 animate-fadeIn">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-amber-900 flex items-center gap-1.5 text-[11px]">
-                            <KeyRound className="w-3.5 h-3.5 text-amber-600" />
-                            New Password from AI / Self-Service:
-                          </span>
-
-                          <button
-                            type="button"
-                            onClick={() => handleCopyPassword(issuedPassword)}
-                            className="text-[10px] font-semibold text-amber-800 hover:text-amber-950 flex items-center gap-1 cursor-pointer"
-                          >
-                            {copiedPass ? (
-                              <>
-                                <Check className="w-3 h-3 text-emerald-600" />
-                                <span className="text-emerald-700">Copied!</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3 h-3" />
-                                <span>Copy</span>
-                              </>
-                            )}
-                          </button>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded border border-amber-200">
-                          <span className="font-mono font-bold text-indigo-700 text-xs tracking-wide">
-                            {issuedPassword}
-                          </span>
-
-                          <button
-                            type="button"
-                            onClick={() => setPasswordInput(issuedPassword)}
-                            className="text-[10px] font-semibold text-indigo-600 hover:text-indigo-800 bg-indigo-50 hover:bg-indigo-100 px-2 py-0.5 rounded border border-indigo-200 transition-colors cursor-pointer"
-                          >
-                            Paste into Password &rarr;
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
                     <div>
                       <label className="text-[11px] font-semibold text-slate-600 block mb-1">
                         Work Username
@@ -718,12 +681,12 @@ const handleEmployeeLogin = async (e?: React.FormEvent) => {
                     <span className="text-slate-500">Connection Status:</span>
                     <span
                       className={`font-semibold px-2 py-0.5 rounded text-[10px] ${
-                        environment.vpn_connected
+                        vpnIsConnected
                           ? "bg-emerald-100 text-emerald-800"
                           : "bg-rose-100 text-rose-800"
                       }`}
                     >
-                      {environment.vpn_connected ? "Connected" : "Disconnected"}
+                      {vpnIsConnected ? "Connected" : "Disconnected"}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-[11px]">

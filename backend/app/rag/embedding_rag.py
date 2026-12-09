@@ -11,7 +11,6 @@ import chromadb
 from dotenv import load_dotenv
 
 
-# Load environment variables from the project .env file
 load_dotenv()
 
 
@@ -35,7 +34,6 @@ def generate_embeddings(texts: list[str]) -> list[list[float]]:
 
     all_embeddings = []
 
-    # Cloudflare accepts batches of up to 100 texts.
     for start in range(0, len(texts), 100):
         batch = texts[start:start + 100]
 
@@ -85,8 +83,6 @@ def generate_embeddings(texts: list[str]) -> list[list[float]]:
             )
 
         for embedding in embeddings:
-
-            # Preserve the previous normalize_embeddings=True behavior.
             magnitude = math.sqrt(
                 sum(value * value for value in embedding)
             )
@@ -105,7 +101,7 @@ def generate_embeddings(texts: list[str]) -> list[list[float]]:
     return all_embeddings
 
 
-# Existing knowledge-base location
+# Knowledge base location
 KB_PATH = (
     Path(__file__).resolve().parents[3]
     / "src"
@@ -114,7 +110,7 @@ KB_PATH = (
 )
 
 
-# Persistent ChromaDB storage location
+# ChromaDB storage location
 DEFAULT_CHROMA_PATH = (
     Path(__file__).resolve().parents[2] / "chroma_data"
 )
@@ -129,7 +125,6 @@ class EmbeddingRAG:
     def __init__(self, top_k: int = 2):
         self.top_k = top_k
 
-        # Load SOP articles
         self.documents = self._load_documents()
 
         if not self.documents:
@@ -137,26 +132,22 @@ class EmbeddingRAG:
                 f"No knowledge-base documents found at: {KB_PATH}"
             )
 
-        # Create a persistent ChromaDB client.
-        # Data remains stored between backend restarts.
         CHROMA_PATH.mkdir(parents=True, exist_ok=True)
 
         self.client = chromadb.PersistentClient(
             path=str(CHROMA_PATH)
         )
 
-        # Use a separate collection for Cloudflare embeddings.
         self.collection = self.client.get_or_create_collection(
             name="it_support_sops_cloudflare",
             metadata={"hnsw:space": "cosine"},
             embedding_function=None,
         )
 
-        # Add new SOPs, update changed SOPs and remove deleted SOPs.
         self._sync_documents()
 
     def _load_documents(self) -> list[str]:
-        """Load each top-level SOP article as one document."""
+        """Load SOP articles from the Markdown knowledge base."""
 
         if not KB_PATH.exists():
             raise FileNotFoundError(
@@ -165,8 +156,6 @@ class EmbeddingRAG:
 
         text = KB_PATH.read_text(encoding="utf-8")
 
-        # Split only on level-one headings, keeping subsections
-        # inside their parent SOP.
         sections = re.split(r"\n(?=# )", text)
 
         return [
@@ -178,7 +167,7 @@ class EmbeddingRAG:
     def _get_document_id(
         self, document: str, index: int
     ) -> str:
-        """Use the SOP's existing ID as its ChromaDB document ID."""
+        """Extract the unique SOP ID."""
 
         for line in document.splitlines():
             if line.lower().strip().startswith("**id:**"):
@@ -190,16 +179,18 @@ class EmbeddingRAG:
         return f"sop-{index}"
 
     def _get_category(self, document: str) -> str:
-        """Extract the category metadata from an SOP."""
+        """Extract and normalize the category metadata from an SOP."""
 
         for line in document.splitlines():
             if line.lower().strip().startswith("**category:**"):
-                return line.split(":", 1)[1].strip().lower()
+                category = line.split(":", 1)[1].strip()
+                category = category.replace("*", "").strip()
+                return category.lower()
 
         return "unknown"
 
     def _sync_documents(self) -> None:
-        """Synchronize the knowledge base with ChromaDB."""
+        """Synchronize knowledge-base documents with ChromaDB."""
 
         ids = [
             self._get_document_id(document, index)
@@ -220,10 +211,8 @@ class EmbeddingRAG:
             for document in self.documents
         ]
 
-        # Generate SOP embeddings using Cloudflare.
         embeddings = generate_embeddings(self.documents)
 
-        # Remove records for SOPs that no longer exist.
         existing_ids = self.collection.get(include=[])["ids"]
         current_ids = set(ids)
 
@@ -236,7 +225,6 @@ class EmbeddingRAG:
         if stale_ids:
             self.collection.delete(ids=stale_ids)
 
-        # Upsert inserts new SOPs and updates existing SOPs.
         self.collection.upsert(
             ids=ids,
             documents=self.documents,
@@ -244,98 +232,13 @@ class EmbeddingRAG:
             embeddings=embeddings,
         )
 
-    def _detect_issue_type(self, query: str) -> str | None:
-        """Detect a likely IT issue category from a ticket."""
-
-        query_lower = query.lower()
-
-        keyword_groups = {
-            "vpn": [
-                "vpn",
-                "virtual private network",
-                "vpn disconnected",
-                "vpn connection",
-                "vpn tunnel",
-                "vpn client",
-                "vpn timeout",
-                "vpn certificate",
-                "vpn not connecting",
-                "cannot connect to vpn",
-                "can't connect to vpn",
-            ],
-            "password": [
-                "password",
-                "password expired",
-                "password reset",
-                "login password",
-                "locked account",
-                "expired password",
-                "cannot login",
-                "can't login",
-            ],
-            "mfa": [
-                "mfa",
-                "multi-factor",
-                "multi factor",
-                "authenticator",
-                "otp",
-                "verification code",
-                "token",
-            ],
-            "network": [
-                "firewall",
-                "blocked",
-                "blocked port",
-                "restricted ip",
-                "ip access",
-                "network timeout",
-                "network issue",
-                "connection timeout",
-                "firewall blocked",
-                "erp gateway",
-            ],
-            "outage": [
-                "outage",
-                "major outage",
-                "downtime",
-                "service outage",
-                "intermittent outage",
-                "service unavailable",
-                "multiple users affected",
-                "everyone is affected",
-                "all users affected",
-            ],
-        }
-
-        # Preserve the original category priority.
-        category_priority = [
-            "vpn",
-            "password",
-            "mfa",
-            "network",
-            "outage",
-        ]
-
-        for issue_type in category_priority:
-            if any(
-                keyword in query_lower
-                for keyword in keyword_groups[issue_type]
-            ):
-                return issue_type
-
-        return None
-
     def retrieve_scored(
         self,
         query: str,
         top_k: int | None = None,
+        issue_type: str | None = None,
     ) -> list[dict[str, str | float]]:
-        """
-        Retrieve relevant SOPs from ChromaDB.
-
-        Returns:
-        [{"content": "...", "score": 0.95}, ...]
-        """
+        """Retrieve and rank relevant SOPs from ChromaDB."""
 
         if not query or not query.strip():
             return []
@@ -352,11 +255,8 @@ class EmbeddingRAG:
         if document_count == 0:
             return []
 
-        # Generate ticket embedding using Cloudflare.
         query_embedding = generate_embeddings([query])[0]
 
-        # Retrieve all SOPs so category boosting can change
-        # the ranking before selecting the final top results.
         matches = self.collection.query(
             query_embeddings=[query_embedding],
             n_results=document_count,
@@ -367,32 +267,25 @@ class EmbeddingRAG:
         metadatas = matches["metadatas"][0]
         distances = matches["distances"][0]
 
-        detected_issue_type = self._detect_issue_type(query)
         results: list[dict[str, str | float]] = []
 
         for document, metadata, distance in zip(
             documents, metadatas, distances
         ):
-            # Cosine distance = 1 - cosine similarity.
             score = 1.0 - float(distance)
 
             category = metadata.get("category", "unknown")
 
-            # Preserve the existing category boost.
-            if (
-                detected_issue_type
-                and category == detected_issue_type
-            ):
+            # The category hint comes from the upstream LLM classifier.
+            if issue_type and category == issue_type:
                 score += 1.50
 
-            results.append(
-                {
-                    "content": document,
-                    "score": score,
-                }
-            )
+            results.append({
+                "content": document,
+                "score": score,
+                "category": category,
+            })
 
-        # Rank after applying category boosts.
         results.sort(
             key=lambda result: result["score"],
             reverse=True,
@@ -401,5 +294,231 @@ class EmbeddingRAG:
         return results[:requested_top_k]
 
 
-# Shared instance used by the existing LangGraph agent nodes
+# Shared RAG instance
+embedding_rag = EmbeddingRAG()
+
+import re
+from pathlib import Path
+
+import chromadb
+from sentence_transformers import SentenceTransformer
+
+
+# Sentence Transformers configuration
+MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+
+embedding_model = SentenceTransformer(MODEL_NAME)
+
+
+def generate_embeddings(texts: list[str]) -> list[list[float]]:
+    """Generate normalized embeddings locally using Sentence Transformers."""
+
+    if not texts:
+        return []
+
+    embeddings = embedding_model.encode(
+        texts,
+        normalize_embeddings=True,
+        show_progress_bar=False
+    )
+
+    return embeddings.tolist()
+
+
+# Knowledge base location
+KB_PATH = (
+    Path(__file__).resolve().parents[3]
+    / "src"
+    / "data"
+    / "knowledge_base.md"
+)
+
+
+# ChromaDB storage location
+DEFAULT_CHROMA_PATH = (
+    Path(__file__).resolve().parents[2] / "chroma_data"
+)
+
+import os
+
+CHROMA_PATH = Path(
+    os.getenv("CHROMA_PERSIST_DIR", str(DEFAULT_CHROMA_PATH))
+).resolve()
+
+
+class EmbeddingRAG:
+
+    def __init__(self, top_k: int = 2):
+        self.top_k = top_k
+
+        self.documents = self._load_documents()
+
+        if not self.documents:
+            raise ValueError(
+                f"No knowledge-base documents found at: {KB_PATH}"
+            )
+
+        CHROMA_PATH.mkdir(parents=True, exist_ok=True)
+
+        self.client = chromadb.PersistentClient(
+            path=str(CHROMA_PATH)
+        )
+
+        self.collection = self.client.get_or_create_collection(
+            name="it_support_sops_minilm",
+            metadata={"hnsw:space": "cosine"},
+            embedding_function=None,
+        )
+
+        self._sync_documents()
+
+    def _load_documents(self) -> list[str]:
+        """Load SOP articles from the Markdown knowledge base."""
+
+        if not KB_PATH.exists():
+            raise FileNotFoundError(
+                f"Knowledge base file not found at: {KB_PATH}"
+            )
+
+        text = KB_PATH.read_text(encoding="utf-8")
+
+        sections = re.split(r"\n(?=# )", text)
+
+        return [
+            section.strip()
+            for section in sections
+            if section.strip() and "**ID:**" in section
+        ]
+
+    def _get_document_id(
+        self, document: str, index: int
+    ) -> str:
+        """Extract the unique SOP ID."""
+
+        for line in document.splitlines():
+            if line.lower().strip().startswith("**id:**"):
+                document_id = line.split(":", 1)[1].strip()
+
+                if document_id:
+                    return document_id
+
+        return f"sop-{index}"
+
+    def _get_category(self, document: str) -> str:
+        """Extract and normalize the category metadata from an SOP."""
+
+        for line in document.splitlines():
+            if line.lower().strip().startswith("**category:**"):
+                category = line.split(":", 1)[1].strip()
+                category = category.replace("*", "").strip()
+                return category.lower()
+
+        return "unknown"
+
+    def _sync_documents(self) -> None:
+        """Synchronize knowledge-base documents with ChromaDB."""
+
+        ids = [
+            self._get_document_id(document, index)
+            for index, document in enumerate(self.documents)
+        ]
+
+        if len(ids) != len(set(ids)):
+            raise ValueError(
+                "Duplicate SOP IDs found in knowledge_base.md"
+            )
+
+        metadatas = [
+            {
+                "category": self._get_category(document),
+                "source": "knowledge_base.md",
+                "title": document.splitlines()[0].lstrip("# ").strip(),
+            }
+            for document in self.documents
+        ]
+
+        embeddings = generate_embeddings(self.documents)
+
+        existing_ids = self.collection.get(include=[])["ids"]
+        current_ids = set(ids)
+
+        stale_ids = [
+            document_id
+            for document_id in existing_ids
+            if document_id not in current_ids
+        ]
+
+        if stale_ids:
+            self.collection.delete(ids=stale_ids)
+
+        self.collection.upsert(
+            ids=ids,
+            documents=self.documents,
+            metadatas=metadatas,
+            embeddings=embeddings,
+        )
+
+    def retrieve_scored(
+        self,
+        query: str,
+        top_k: int | None = None,
+        issue_type: str | None = None,
+    ) -> list[dict[str, str | float]]:
+        """Retrieve and rank relevant SOPs from ChromaDB."""
+
+        if not query or not query.strip():
+            return []
+
+        requested_top_k = (
+            self.top_k if top_k is None else top_k
+        )
+
+        if requested_top_k <= 0:
+            return []
+
+        document_count = self.collection.count()
+
+        if document_count == 0:
+            return []
+
+        query_embedding = generate_embeddings([query])[0]
+
+        matches = self.collection.query(
+            query_embeddings=[query_embedding],
+            n_results=document_count,
+            include=["documents", "metadatas", "distances"],
+        )
+
+        documents = matches["documents"][0]
+        metadatas = matches["metadatas"][0]
+        distances = matches["distances"][0]
+
+        results: list[dict[str, str | float]] = []
+
+        for document, metadata, distance in zip(
+            documents, metadatas, distances
+        ):
+            score = 1.0 - float(distance)
+
+            category = metadata.get("category", "unknown")
+
+            # Boost SOPs matching the LLM-classified issue type.
+            if issue_type and category == issue_type:
+                score += 1.50
+
+            results.append({
+                "content": document,
+                "score": score,
+                "category": category,
+            })
+
+        results.sort(
+            key=lambda result: result["score"],
+            reverse=True,
+        )
+
+        return results[:requested_top_k]
+
+
+# Shared RAG instance
 embedding_rag = EmbeddingRAG()

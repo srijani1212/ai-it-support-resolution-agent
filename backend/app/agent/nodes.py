@@ -1,5 +1,6 @@
 
 import json
+import re
 from typing import Dict, Any, List
 
 from ..tools import AVAILABLE_TOOLS, TOOL_DEFINITIONS, mock_environment
@@ -15,16 +16,25 @@ SYSTEM_PROMPT = """You are an AI IT Support Resolution Agent.
 Use the retrieved SOP and approved tools to troubleshoot the employee's issue.
 
 Rules:
-1. Use only tools relevant to the ticket category.
-2. Follow the retrieved SOP.
-3. Verify the final state before resolving a ticket.
-4. Never claim an issue is resolved without verification.
-5. If remediation fails, escalate to the appropriate support team.
-6. Do not perform unrelated actions.
+1. Use only tools relevant to the ticket category and only the tools provided to you.
+2. Follow the retrieved SOP and consider the employee ticket and all previous tool results.
+3. Choose only the next appropriate action; do not assume a tool has succeeded before seeing its result.
+4. For VPN issues:
+   - Check the VPN connection status first.
+   - If disconnected, investigate the client certificate.
+   - If the certificate is valid, attempt VPN recovery.
+   - Check the VPN connection status again after recovery.
+   - Resolve only after the final status confirms the VPN is connected.
+   - Escalate if recovery fails or the certificate is invalid.
+5. For password issues, check the password status first. Reset only when the status is expired or locked. After a successful reset, check the status again.
+6. For password issues, do not claim the ticket is resolved. The employee must log in with the temporary password; the application verifies that separately.
+7. Never claim an issue is resolved without verification.
+8. If remediation fails or the issue is outside the approved scope, escalate to the appropriate support team.
+9. Do not perform unrelated actions.
+10. Select the next tool based on the actual ticket, SOP and previous tool results. Do not assume a fixed tool sequence.
 """
 
 
-# Only these tools are permitted for each issue category.
 ALLOWED_TOOLS = {
     "vpn": {
         "check_vpn_status",
@@ -44,47 +54,95 @@ def get_allowed_tool_definitions(issue_type: str) -> List[Dict[str, Any]]:
 
     allowed_names = ALLOWED_TOOLS.get(issue_type, set())
 
-    filtered_tools = []
-
-    for definition in TOOL_DEFINITIONS:
-        function_info = definition.get("function", {})
-        tool_name = function_info.get("name")
-
-        if tool_name in allowed_names:
-            filtered_tools.append(definition)
-
-    return filtered_tools
+    return [
+        definition
+        for definition in TOOL_DEFINITIONS
+        if definition.get("function", {}).get("name") in allowed_names
+    ]
 
 
-def retrieve_knowledge_node(state: AgentState) -> AgentState:
-    """Retrieve relevant SOP knowledge using the embedding-based RAG system."""
+SUPPORTED_ISSUE_TYPES = {
+    "vpn",
+    "password",
+    "mfa",
+    "network",
+    "outage",
+    "unknown",
+}
 
-    ticket = state.get("ticket", "")
 
-    scored = embedding_rag.retrieve_scored(ticket)
+def classify_issue_node(state: AgentState) -> AgentState:
+    """Classify the employee ticket with the LLM before SOP retrieval."""
 
-    knowledge = []
-
-    if scored:
-        knowledge.append(scored[0]["content"])
+    ticket = state.get("ticket", "").strip()
+    events = list(state.get("events", []))
 
     issue_type = "unknown"
+    confidence = 0.0
+    classification_reason = ""
+    classification_source = "llm"
 
-    if scored:
-        top_content = scored[0]["content"].lower()
+    classification_prompt = [
+        {
+            "role": "system",
+            "content": (
+                "You classify IT support tickets. Choose exactly one category from "
+                "vpn, password, mfa, network, outage, unknown. "
+                "vpn: corporate VPN connection/tunnel/client/certificate problems. "
+                "password: expired/locked password, credentials, login due to password. "
+                "mfa: authenticator, OTP, verification code, second-factor problems. "
+                "network: firewall, ports, IP access, gateways, general connectivity "
+                "that is not specifically VPN. "
+                "outage: a service/system-wide outage or multiple users affected. "
+                "unknown: insufficient information or unrelated issue. "
+                "Use the user's meaning, not just keyword matching. If multiple apply, "
+                "choose the primary issue. Return ONLY valid JSON with keys "
+                "issue_type, confidence (0 to 1), and reason. Do not invent facts."
+            ),
+        },
+        {"role": "user", "content": f"Ticket: {ticket}"},
+    ]
 
-        if "vpn" in top_content:
-            issue_type = "vpn"
-        elif "password" in top_content:
-            issue_type = "password"
-        elif "firewall" in top_content or "network" in top_content:
-            issue_type = "network"
-        elif "mfa" in top_content:
-            issue_type = "mfa"
-        elif "outage" in top_content:
-            issue_type = "outage"
+    if not groq_llm.is_configured():
+        classification_source = "llm_unavailable"
+        classification_reason = "Groq is not configured."
+    else:
+        try:
+            response = groq_llm.chat_completion(
+                messages=classification_prompt
+            )
 
-    events = list(state.get("events", []))
+            content = response["choices"][0]["message"].get("content", "")
+            match = re.search(r"\{.*\}", content, re.DOTALL)
+            parsed = json.loads(match.group(0) if match else content)
+
+            candidate = str(
+                parsed.get("issue_type", "unknown")
+            ).strip().lower()
+
+            candidate_confidence = float(
+                parsed.get("confidence", 0.0)
+            )
+
+            if (
+                candidate in SUPPORTED_ISSUE_TYPES
+                and 0.0 <= candidate_confidence <= 1.0
+            ):
+                issue_type = candidate
+                confidence = candidate_confidence
+                classification_reason = str(
+                    parsed.get("reason", "")
+                )[:500]
+            else:
+                raise ValueError(
+                    "LLM returned an unsupported category or confidence value."
+                )
+
+        except Exception as error:
+            classification_source = "llm_error"
+            classification_reason = (
+                f"LLM classification failed: {str(error)}"
+            )
 
     events.append({
         "step": len(events) + 1,
@@ -92,6 +150,50 @@ def retrieve_knowledge_node(state: AgentState) -> AgentState:
         "description": f'Ticket received: "{ticket}"',
         "details": {"ticket": ticket},
     })
+
+    events.append({
+        "step": len(events) + 1,
+        "event_type": "issue_classified",
+        "description": (
+            f"Issue classified as {issue_type.upper()} using "
+            f"{classification_source.replace('_', ' ')} "
+            f"(confidence: {confidence:.2f})."
+        ),
+        "details": {
+            "issue_type": issue_type,
+            "confidence": round(confidence, 4),
+            "reason": classification_reason,
+            "source": classification_source,
+        },
+    })
+
+    return {
+        **state,
+        "issue_type": issue_type,
+        "classification_confidence": confidence,
+        "classification_reason": classification_reason,
+        "classification_source": classification_source,
+        "events": events,
+    }
+
+
+def retrieve_knowledge_node(state: AgentState) -> AgentState:
+    """Retrieve relevant SOP knowledge using the embedding-based RAG system."""
+
+    ticket = state.get("ticket", "")
+    issue_type = state.get("issue_type", "unknown")
+
+    scored = embedding_rag.retrieve_scored(
+        ticket,
+        issue_type=issue_type,
+    )
+
+    knowledge = []
+
+    if scored:
+        knowledge.append(scored[0]["content"])
+
+    events = list(state.get("events", []))
 
     retrieval_matches = [
         {
@@ -156,7 +258,7 @@ def retrieve_knowledge_node(state: AgentState) -> AgentState:
 
 
 def llm_reasoning_node(state: AgentState) -> AgentState:
-    """Select the next approved tool or determine the final outcome."""
+    """Ask Groq to select the next tool or determine the final outcome."""
 
     events = list(state.get("events", []))
     knowledge = state.get("knowledge", [])
@@ -167,7 +269,10 @@ def llm_reasoning_node(state: AgentState) -> AgentState:
 
     attempt_count = state.get("attempt_count", 0) + 1
 
-    def escalate(reason: str, team: str = "Tier 2 IT Support") -> AgentState:
+    def escalate(
+        reason: str,
+        team: str = "Tier 2 IT Support",
+    ) -> AgentState:
         events.append({
             "step": len(events) + 1,
             "event_type": "escalation",
@@ -187,7 +292,7 @@ def llm_reasoning_node(state: AgentState) -> AgentState:
             "attempt_count": attempt_count,
         }
 
-    # Unsupported issue
+    # Check whether relevant SOP knowledge is available.
     if not knowledge or issue_type == "unknown":
         return escalate(
             "No relevant SOP or approved automation is available."
@@ -209,193 +314,159 @@ def llm_reasoning_node(state: AgentState) -> AgentState:
     if issue_type not in ALLOWED_TOOLS:
         return escalate("Unsupported issue category.")
 
-    # Do not start another tool if the action limit has been reached.
-    # This does not prevent final verification after the last tool.
+    # Enforce the maximum number of tool executions.
     if len(actions_taken) >= MAX_STEPS:
         return escalate(
             f"Maximum troubleshooting actions ({MAX_STEPS}) reached."
         )
 
+    # No deterministic tool-selection fallback.
+    # Groq must make the next tool-selection decision.
+    if not groq_llm.is_configured():
+        return escalate(
+            "Groq is not configured. AI tool selection is unavailable."
+        )
+
     tool_name_to_call = None
     llm_decision_text = None
 
-    # VPN: use Groq with VPN tools only.
-    if issue_type == "vpn" and groq_llm.is_configured():
-        try:
-            allowed_definitions = get_allowed_tool_definitions(issue_type)
+    try:
+        allowed_definitions = get_allowed_tool_definitions(issue_type)
 
-            response = groq_llm.chat_completion(
-                messages=messages,
-                tools=allowed_definitions,
-                tool_choice="auto",
+        response = groq_llm.chat_completion(
+            messages=messages,
+            tools=allowed_definitions,
+            tool_choice="auto",
+        )
+
+        choice = response["choices"][0]["message"]
+
+        if choice.get("tool_calls"):
+            # Process one tool call at a time.
+            tool_call = choice["tool_calls"][0]
+            choice["tool_calls"] = [tool_call]
+
+            requested_tool = tool_call["function"]["name"]
+
+            if requested_tool not in ALLOWED_TOOLS[issue_type]:
+                return escalate(
+                    f"Groq requested an unapproved tool: {requested_tool}."
+                )
+
+            tool_name_to_call = requested_tool
+
+        else:
+            llm_decision_text = choice.get("content", "")
+
+        messages.append(choice)
+
+    except Exception as error:
+        events.append({
+            "step": len(events) + 1,
+            "event_type": "llm_notice",
+            "description": f"Groq decision failed: {str(error)}",
+        })
+
+        return escalate(
+            "The AI agent could not obtain a valid decision from Groq."
+        )
+
+    # Enforce password safety rules in Python.
+    if issue_type == "password" and tool_name_to_call:
+
+        latest_password_status = next(
+            (
+                result
+                for result in reversed(tool_results)
+                if result.get("tool") == "check_password_status"
+            ),
+            None,
+        )
+
+        previous_reset = next(
+            (
+                result
+                for result in reversed(tool_results)
+                if result.get("tool") == "reset_password"
+            ),
+            None,
+        )
+
+        if tool_name_to_call == "reset_password":
+
+            if latest_password_status is None:
+                tool_name_to_call = "check_password_status"
+
+            elif previous_reset and previous_reset.get("success"):
+                tool_name_to_call = "check_password_status"
+
+            elif latest_password_status.get(
+                "password_status"
+            ) not in {"expired", "locked"}:
+                return escalate(
+                    "Password reset was blocked because the account "
+                    "is not expired or locked."
+                )
+
+    # Determine whether password reset and subsequent verification succeeded.
+    if issue_type == "password":
+
+        reset_index = next(
+            (
+                index
+                for index in range(len(tool_results) - 1, -1, -1)
+                if tool_results[index].get("tool") == "reset_password"
+            ),
+            None,
+        )
+
+        reset_result = (
+            tool_results[reset_index]
+            if reset_index is not None
+            else None
+        )
+
+        reset_succeeded = bool(
+            reset_result and reset_result.get("success") is True
+        )
+
+        verified_after_reset = (
+            reset_succeeded
+            and any(
+                result.get("tool") == "check_password_status"
+                and result.get("password_status") == "active"
+                for result in tool_results[reset_index + 1:]
             )
+        )
 
-            choice = response["choices"][0]["message"]
-
-            if choice.get("tool_calls"):
-                # Process one tool call at a time.
-                tool_call = choice["tool_calls"][0]
-                choice["tool_calls"] = [tool_call]
-
-                requested_tool = tool_call["function"]["name"]
-
-                if requested_tool in ALLOWED_TOOLS[issue_type]:
-                    tool_name_to_call = requested_tool
-                else:
-                    llm_decision_text = None
-
-            else:
-                llm_decision_text = choice.get("content", "")
-
-            messages.append(choice)
-
-        except Exception as error:
+        if verified_after_reset:
             events.append({
                 "step": len(events) + 1,
-                "event_type": "llm_notice",
+                "event_type": "verification",
                 "description": (
-                    f"Groq LLM unavailable: {str(error)}. "
-                    "Using deterministic troubleshooting."
+                    "Password reset succeeded and account status is active. "
+                    "Waiting for employee login."
                 ),
+                "details": {"verified": False},
             })
 
-    # Deterministic fallback.
-    # This also handles password tickets.
-    if not tool_name_to_call and not llm_decision_text:
-
-        if issue_type == "vpn":
-
-            last_vpn_status = next(
-                (
-                    result
-                    for result in reversed(tool_results)
-                    if result.get("tool") == "check_vpn_status"
+            return {
+                **state,
+                "status": "PENDING_LOGIN",
+                "resolution": (
+                    "Temporary password generated successfully. "
+                    "Please log in using the displayed temporary password."
                 ),
-                None,
-            )
+                "reason": None,
+                "new_password": reset_result.get("new_password"),
+                "events": events,
+                "actions_taken": actions_taken,
+                "tool_results": tool_results,
+                "attempt_count": attempt_count,
+                "verified": False,
+            }
 
-            certificate_result = next(
-                (
-                    result
-                    for result in reversed(tool_results)
-                    if result.get("tool") == "check_certificate"
-                ),
-                None,
-            )
-
-            restart_result = next(
-                (
-                    result
-                    for result in reversed(tool_results)
-                    if result.get("tool") == "restart_vpn"
-                ),
-                None,
-            )
-
-            if last_vpn_status and last_vpn_status.get("status") == "connected":
-                # Only resolve after remediation and a final status check.
-                if restart_result and actions_taken.count("check_vpn_status") >= 2:
-                    llm_decision_text = (
-                        "STATUS: RESOLVED\n"
-                        "VPN was successfully restarted and the connection "
-                        "was verified as active."
-                    )
-                elif not restart_result:
-                    llm_decision_text = (
-                        "STATUS: RESOLVED\n"
-                        "VPN connection is already active."
-                    )
-                else:
-                    llm_decision_text = (
-                        "STATUS: ESCALATE\n"
-                        "VPN state could not be verified reliably."
-                    )
-
-            elif "check_vpn_status" not in actions_taken:
-                tool_name_to_call = "check_vpn_status"
-
-            elif not certificate_result:
-                tool_name_to_call = "check_certificate"
-
-            elif not certificate_result.get("certificate_valid", False):
-                llm_decision_text = (
-                    "STATUS: ESCALATE\n"
-                    "VPN certificate is invalid or expired."
-                )
-
-            elif not restart_result:
-                tool_name_to_call = "restart_vpn"
-
-            elif not restart_result.get("success", False):
-                llm_decision_text = (
-                    "STATUS: ESCALATE\n"
-                    "VPN restart failed."
-                )
-
-            elif actions_taken.count("check_vpn_status") < 2:
-                tool_name_to_call = "check_vpn_status"
-
-            else:
-                llm_decision_text = (
-                    "STATUS: ESCALATE\n"
-                    "VPN remains disconnected after remediation."
-                )
-
-        elif issue_type == "password":
-
-            password_status = next(
-                (
-                    result
-                    for result in reversed(tool_results)
-                    if result.get("tool") == "check_password_status"
-                ),
-                None,
-            )
-
-            reset_result = next(
-                (
-                    result
-                    for result in reversed(tool_results)
-                    if result.get("tool") == "reset_password"
-                ),
-                None,
-            )
-
-            if not password_status:
-                tool_name_to_call = "check_password_status"
-
-            elif password_status.get("password_status") == "active":
-                temporary_password = getattr(
-                    mock_environment,
-                    "temp_password",
-                    None,
-                )
-
-                if reset_result and reset_result.get("success"):
-                    llm_decision_text = (
-                        "STATUS: PENDING_LOGIN\n"
-                        "Temporary password generated. "
-                        "Employee must authenticate to verify."
-                    )
-                else:
-                    llm_decision_text = (
-                        "STATUS: ESCALATE\n"
-                        "Account is already active. No password reset is needed."
-                    )
-
-            elif not reset_result:
-                tool_name_to_call = "reset_password"
-
-            elif not reset_result.get("success", False):
-                llm_decision_text = (
-                    "STATUS: ESCALATE\n"
-                    "Password reset failed."
-                )
-
-            else:
-                tool_name_to_call = "check_password_status"
-
-    # Execute the selected tool in the next graph node.
+    # Execute the LLM-selected tool in the next graph node.
     if tool_name_to_call:
 
         if tool_name_to_call not in ALLOWED_TOOLS[issue_type]:
@@ -423,17 +494,68 @@ def llm_reasoning_node(state: AgentState) -> AgentState:
             "messages": messages,
         }
 
-    # Password reset: wait for employee login.
+    # Handle a request to wait for employee login.
     if llm_decision_text and "PENDING_LOGIN" in llm_decision_text.upper():
 
-        reset_result = next(
+        reset_index = next(
             (
-                result
-                for result in reversed(tool_results)
-                if result.get("tool") == "reset_password"
+                index
+                for index in range(len(tool_results) - 1, -1, -1)
+                if tool_results[index].get("tool") == "reset_password"
             ),
             None,
         )
+
+        reset_result = (
+            tool_results[reset_index]
+            if reset_index is not None
+            else None
+        )
+
+        verified_after_reset = (
+            reset_index is not None
+            and reset_result is not None
+            and reset_result.get("success", False)
+            and any(
+                result.get("tool") == "check_password_status"
+                and result.get("password_status") == "active"
+                for result in tool_results[reset_index + 1:]
+            )
+        )
+
+        if not verified_after_reset:
+
+            if reset_result and reset_result.get("success"):
+
+                if len(actions_taken) >= MAX_STEPS:
+                    return escalate(
+                        "Password reset succeeded, but the account "
+                        "status could not be verified."
+                    )
+
+                events.append({
+                    "step": len(events) + 1,
+                    "event_type": "tool_selected",
+                    "description": (
+                        "Verifying password status after the successful reset."
+                    ),
+                    "details": {
+                        "tool": "check_password_status"
+                    },
+                })
+
+                return {
+                    **state,
+                    "last_tool_name": "check_password_status",
+                    "attempt_count": attempt_count,
+                    "events": events,
+                    "messages": messages,
+                }
+
+            return escalate(
+                "The agent cannot request employee login because "
+                "a successful password reset has not been verified."
+            )
 
         events.append({
             "step": len(events) + 1,
@@ -464,14 +586,15 @@ def llm_reasoning_node(state: AgentState) -> AgentState:
             "verified": False,
         }
 
-    # Escalation decision.
+    # Handle an LLM escalation decision.
     if llm_decision_text and "ESCALATE" in llm_decision_text.upper():
         return escalate(
             llm_decision_text.replace("STATUS: ESCALATE", "").strip()
         )
 
-    # Resolve only after the VPN's final status check confirms connection.
+    # Resolve VPN only after the final status check confirms connection.
     if issue_type == "vpn":
+
         final_vpn_status = next(
             (
                 result
@@ -530,7 +653,11 @@ def llm_reasoning_node(state: AgentState) -> AgentState:
                 "verified": True,
             }
 
-    return escalate("Agent could not establish a verified resolution.")
+    # If Groq returned no tool call and no valid final decision, escalate.
+    return escalate(
+        "The AI agent did not select an approved tool or provide "
+        "a valid final decision."
+    )
 
 
 def tool_execution_node(state: AgentState) -> AgentState:
@@ -588,13 +715,25 @@ def tool_execution_node(state: AgentState) -> AgentState:
         "details": result,
     })
 
+    # Do not send generated temporary passwords to the LLM provider.
+    llm_safe_result = dict(result)
+
+    if tool_name == "reset_password":
+        llm_safe_result.pop("new_password", None)
+        llm_safe_result["temporary_password_generated"] = bool(
+            result.get("success")
+        )
+
     # Match the tool result to the corresponding Groq tool call.
     tool_call_id = None
 
     for message in reversed(messages):
         if message.get("role") == "assistant":
             for tool_call in message.get("tool_calls", []):
-                if tool_call.get("function", {}).get("name") == tool_name:
+                if (
+                    tool_call.get("function", {}).get("name")
+                    == tool_name
+                ):
                     tool_call_id = tool_call.get("id")
                     break
 
@@ -606,14 +745,14 @@ def tool_execution_node(state: AgentState) -> AgentState:
             "role": "tool",
             "tool_call_id": tool_call_id,
             "name": tool_name,
-            "content": json.dumps(result),
+            "content": json.dumps(llm_safe_result),
         })
     else:
         messages.append({
             "role": "user",
             "content": (
                 f"Tool {tool_name} executed. "
-                f"Result: {json.dumps(result)}"
+                f"Result: {json.dumps(llm_safe_result)}"
             ),
         })
 

@@ -1,17 +1,14 @@
 import React, { useState, useEffect } from "react";
 import {
   Bot,
-  GitFork,
   LifeBuoy,
 } from "lucide-react";
 import { ScenarioSelector, SCENARIOS } from "./components/ScenarioSelector";
-import { ArchitectureModal } from "./components/ArchitectureModal";
 import { StandaloneTicketView } from "./components/StandaloneTicketView";
 import { DemoScenario } from "./types";
 
 export default function App() {
   const [activeScenario, setActiveScenario] = useState<DemoScenario | null>(null);
-  const [showArchModal, setShowArchModal] = useState(false);
 
   // Check URL on startup and on popstate for single-ticket view
   useEffect(() => {
@@ -87,16 +84,6 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              id="btn-open-arch"
-              onClick={() => setShowArchModal(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors border border-slate-200 cursor-pointer"
-            >
-              <GitFork className="w-3.5 h-3.5 text-slate-500" />
-              <span>Architecture</span>
-            </button>
-          </div>
         </div>
       </header>
 
@@ -127,11 +114,6 @@ export default function App() {
         </div>
       </main>
 
-      {/* Modals */}
-      <ArchitectureModal
-        isOpen={showArchModal}
-        onClose={() => setShowArchModal(false)}
-      />
     </div>
   );
 }

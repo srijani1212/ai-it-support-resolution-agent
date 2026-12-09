@@ -1,6 +1,11 @@
 from typing import Dict, Any, Literal
 from .state import AgentState
-from .nodes import retrieve_knowledge_node, llm_reasoning_node, tool_execution_node
+from .nodes import (
+    classify_issue_node,
+    retrieve_knowledge_node,
+    llm_reasoning_node,
+    tool_execution_node,
+)
 from ..tools import mock_environment
 from ..models.schemas import AgentResponse, AgentActivityEvent, EnvironmentState
 
@@ -28,14 +33,18 @@ def build_langgraph_workflow():
     workflow = StateGraph(AgentState)
 
     # Add Nodes
+    workflow.add_node("classification_node", classify_issue_node)
     workflow.add_node("rag_node", retrieve_knowledge_node)
     workflow.add_node("llm_node", llm_reasoning_node)
     workflow.add_node("tool_node", tool_execution_node)
 
     # Set Entry Point
-    workflow.set_entry_point("rag_node")
+    workflow.set_entry_point("classification_node")
 
-    # Connect RAG to LLM
+    # Classify the ticket before retrieving the matching SOP.
+    workflow.add_edge("classification_node", "rag_node")
+
+    # Connect RAG to the troubleshooting reasoning node.
     workflow.add_edge("rag_node", "llm_node")
 
     # Conditional Routing from LLM
@@ -55,7 +64,8 @@ def build_langgraph_workflow():
 
 # Fallback graph execution engine for standard python environments
 def execute_graph_manually(initial_state: AgentState) -> AgentState:
-    state = retrieve_knowledge_node(initial_state)
+    state = classify_issue_node(initial_state)
+    state = retrieve_knowledge_node(state)
     while True:
         state = llm_reasoning_node(state)
         next_step = route_after_llm(state)
@@ -71,6 +81,7 @@ def run_agent(ticket: str) -> AgentResponse:
     """Executes the AI IT Support Resolution Agent on an employee ticket."""
     initial_state: AgentState = {
         "ticket": ticket,
+        "issue_type": "unknown",
         "actions_taken": [],
         "tool_results": [],
         "events": [],

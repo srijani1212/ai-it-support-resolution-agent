@@ -5,6 +5,9 @@ from typing import List, Dict, Any, Optional, Literal, TypedDict
 class AgentState(TypedDict, total=False):
     ticket: str
     issue_type: Optional[str]
+    classification_confidence: float
+    classification_reason: Optional[str]
+    classification_source: Optional[str]
     knowledge: List[str]
     messages: List[Dict[str, Any]]
     actions_taken: List[str]
