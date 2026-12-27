@@ -1,87 +1,96 @@
-# AI IT Support Resolution Agent
+## AI IT Support Resolution Agent
 
-An AI-powered IT support assistant that helps diagnose common IT issues, retrieve relevant support procedures, and perform selected remediation steps through controlled tools.
+An AI-powered IT support assistant that uses company support documentation to understand IT issues, suggest resolutions, and execute selected troubleshooting steps.
 
-## Features
+## Live Demo
 
-- **Retrieval-Augmented Generation (RAG):** Retrieves relevant information from IT support SOPs before generating a response.
-- **Local embeddings:** Uses Sentence Transformers to create embeddings locally.
-- **Vector search:** Uses ChromaDB to store and retrieve relevant SOP content.
-- **LLM reasoning:** Uses Groq to power issue understanding and response generation.
-- **Tool-based resolution:** Supports automated VPN and password-related workflows.
-- **Verification:** Checks whether a remediation step succeeded before reporting the issue as resolved.
-- **Escalation:** Escalates issue types that do not currently have an automated remediation workflow.
+- **Frontend:** [Try the application](https://ai-it-support-resolution-agent-frontend.onrender.com)
+- **Backend API:** [Backend service](https://ai-it-support-resolution-agent-project.onrender.com)
+- **API Documentation:** [Swagger UI](https://ai-it-support-resolution-agent-project.onrender.com/docs)
 
-## Supported Issue Categories
+*The application is hosted on Render's free tier, so the first request may take a little time while the backend starts up.*
 
-The agent can classify requests into these categories:
+## What It Does
 
-1. VPN
-2. Password
-3. MFA
-4. Network / Firewall
-5. Outage
-6. Unknown
+The agent currently supports the following issue categories:
 
-Automated remediation is currently implemented for VPN and password issues. MFA, network/firewall, outage, and unknown issues are routed for escalation rather than being presented as automatically resolved.
+- VPN connectivity
+- Password issues
+- MFA
+- Network / Firewall
+- Outages
+- Unknown issues
 
-## Automated Tools
+VPN and password issues have automated troubleshooting workflows. Other issue types are identified and forwarded for human support.
 
-### VPN workflow
+Some of the main features include:
 
-The VPN workflow uses these tools:
+- **RAG:** Retrieves relevant troubleshooting instructions from IT support SOPs.
+- **Local embeddings:** Uses Sentence Transformers to generate embeddings without relying on an external embedding API.
+- **Vector search:** Uses ChromaDB to find relevant support documentation.
+- **LLM:** Uses Groq for issue understanding and response generation.
+- **Tool execution:** Runs selected troubleshooting actions for supported issues.
+- **Verification:** Checks the outcome before marking an issue as resolved.
+
+## Troubleshooting Workflows
+
+### VPN
+
+The VPN workflow uses three tools:
 
 - `check_vpn_status`
 - `check_certificate`
 - `restart_vpn`
 
-The agent checks the VPN status and certificate, attempts the appropriate remediation, and verifies the result. The VPN connection is not shown as connected merely because the user opened the application; it changes only after the resolution workflow is run and the result is verified.
+The agent first checks the connection and certificate. If the required conditions are met, it attempts to restart the VPN and checks the connection again.
 
-### Password workflow
+A ticket is marked resolved only after the connection is successfully verified.
+
+### Password
 
 The password workflow uses:
 
 - `check_password_status`
 - `reset_password`
 
-A password reset remains pending until the login flow verifies that the user can log in. The separate `mock_login` flow is used for this verification.
+A successful reset does not immediately mean the issue is resolved. The user must complete the login flow, which verifies whether the new password works.
 
-## How It Works
+## How the Agent Works
 
-1. The user describes an IT issue in the React frontend.
-2. The FastAPI backend receives the request.
+1. A user submits an IT issue through the React application.
+2. FastAPI receives the request.
 3. The agent identifies the issue category.
-4. The RAG pipeline searches the SOP knowledge base for relevant guidance.
-5. LangGraph coordinates the reasoning and tool workflow.
-6. For supported issues, the agent calls the relevant tools.
-7. The workflow checks the outcome before reporting success.
-8. Issues without an implemented automated workflow are escalated.
+4. The RAG pipeline retrieves relevant information from the SOP knowledge base.
+5. LangGraph manages the agent's workflow and tool execution.
+6. The agent runs the appropriate troubleshooting steps for supported issues.
+7. The result is verified before the ticket is marked resolved.
+8. Issues without an available automated workflow are escalated.
 
 ## Architecture
 
 ```text
-                 User
-                  |
-                  v
-          React / TypeScript UI
-                  |
-                  v
-             FastAPI API
-                  |
-                  v
+                User
+                 |
+                 v
+        React / TypeScript
+                 |
+                 v
+             FastAPI
+                 |
+                 v
           LangGraph Agent
-             /       \
-            v         v
-       RAG Pipeline  Tool Workflows
-            |         |
-            v         v
-       ChromaDB    VPN / Password
-            |         Tools
-            v
+            /         \
+           v           v
+      RAG Pipeline   Tool Workflows
+           |           |
+           v           v
+        ChromaDB    VPN / Password
+           |           Tools
+           v
    Sentence Transformers
-                  |
-                  v
-             Groq LLM
+                 |
+                 v
+              Groq LLM
 ```
 
 ## Technology Stack
@@ -89,147 +98,95 @@ A password reset remains pending until the login flow verifies that the user can
 | Component | Technology |
 |---|---|
 | Frontend | React, TypeScript |
-| Backend API | FastAPI |
-| Agent workflow | LangGraph |
-| LLM provider | Groq |
+| Backend | Python, FastAPI |
+| Agent orchestration | LangGraph |
+| LLM | Groq |
 | Embeddings | Sentence Transformers |
 | Vector database | ChromaDB |
-| Knowledge source | IT support SOP documents |
+| Knowledge base | IT support SOPs |
+| Deployment | Render |
 
-## Project Structure
+## Running Locally
 
-The repository is organized into frontend and backend components. The backend contains the API, agent workflow, RAG implementation, and support tools. The frontend contains the user interface.
-
-```text
-project-root/
-├── backend/
-│   ├── app/
-│   └── tests/
-├── frontend/
-└── README.md
-```
-
-The exact file layout may differ depending on the current repository version.
-
-## Prerequisites
-
-Install the following before running the project:
+### Prerequisites
 
 - Python 3.10 or later
 - Node.js and npm
 - Git
 - A Groq API key
 
-## Setup
-
 ### 1. Clone the repository
 
 ```bash
-git clone <YOUR_GITHUB_REPOSITORY_URL>
-cd <YOUR_REPOSITORY_FOLDER>
+git clone https://github.com/srijani1212/ai-it-support-resolution-agent.git
+cd ai-it-support-resolution-agent
 ```
 
-### 2. Set up the backend
+### 2. Start the backend
 
-Open a terminal in the backend directory:
+Open a terminal and run:
 
 ```bash
 cd backend
-```
-
-Create and activate a virtual environment:
-
-```bash
 python -m venv venv
 venv\Scripts\activate
+pip install -r requirements.txt
 ```
 
-Install the dependencies:
+If Sentence Transformers is not already included in the requirements:
 
 ```bash
-pip install -r requirements.txt
 pip install sentence-transformers
 ```
 
-If `sentence-transformers` is already listed in `requirements.txt`, the second installation command is not necessary.
-
-Create a `.env` file in the backend directory and add your Groq configuration:
+Create a `.env` file inside the `backend` directory:
 
 ```env
 GROQ_API_KEY=your_groq_api_key
 GROQ_MODEL=openai/gpt-oss-120b
 ```
 
-Replace `your_groq_api_key` with your own API key. Do not commit the `.env` file or expose your API key publicly.
-
-Start the backend:
+Start the API:
 
 ```bash
 uvicorn app.main:app --reload --port 8000
 ```
 
-### 3. Set up the frontend
+The backend documentation will be available at:
 
-Open another terminal:
+`http://localhost:8000/docs`
+
+### 3. Start the frontend
+
+Open a second terminal in the repository root:
 
 ```bash
-cd frontend
 npm install
 npm run dev
 ```
 
-Open the local URL printed by the frontend development server.
+Open the local URL displayed by Vite.
 
-## API
+## Testing
 
-The backend exposes API routes for health checks, ticket handling, login verification, password changes, VPN testing, and environment controls.
-
-Commonly used routes in the project include:
-
-- `/health`
-- `/tickets`
-- `/login`
-- `/change-password`
-- `/test-vpn`
-- `/environment`
-- `/environment/reset`
-
-Some routes may also be available under an `/api` prefix, depending on how the router is registered in the current version.
-
-For the exact request and response formats, refer to the route definitions in the backend source code.
-
-## Running Tests
-
-From the repository root, run the test command supported by the project:
+Run the backend tests from the repository root:
 
 ```bash
 python -m pytest backend/tests -v
 ```
 
-If the repository includes the test runner script, you can also run:
+If available, the project also includes:
 
 ```bash
 python backend/tests/run_tests.py
 ```
 
-## Current Scope and Limitations
+## Current Limitations
 
-- VPN and password issues have automated tool workflows.
-- MFA, network/firewall, outage, and unknown issues can be identified, but do not currently have automated remediation workflows.
-- The support tools are mock/demo implementations and are not connected to a real corporate IT environment.
-- The login flow is used to verify the password-reset outcome.
-- The project is a proof of concept and should not be used to make changes to production IT systems.
+- Automated remediation is currently available for VPN and password issues.
+- MFA, network/firewall, outage, and unknown issues require human intervention.
+- The troubleshooting tools are mock implementations and do not connect to an actual corporate IT environment.
+- The project is a proof of concept, not a production IT support system.
 
-## Future Improvements
-
-- Integrate with real IT service-management platforms.
-- Add authenticated access and role-based permissions.
-- Expand automated workflows for additional issue categories.
-- Add monitoring, audit logs, and richer evaluation of agent responses.
-- Improve the SOP ingestion and document-management workflow.
-
-## Security
-
-- Keep API keys in environment variables.
-- Do not commit `.env` files or secrets to GitHub.
-- Use mock tools for demonstrations; connect real enterprise systems only with appropriate authentication, authorization, logging, and approval controls.
+ommitted to GitHub.
+- Real enterprise integrations should include appropriate authentication, authorization, and audit controls.
